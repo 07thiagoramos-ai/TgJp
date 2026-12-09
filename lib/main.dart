@@ -1,5 +1,5 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_application_1/telaInicial.dart';
-import 'package:material_ui/material_ui.dart';
 
 void main() {
   runApp(const MyApp());
@@ -14,9 +14,9 @@ class MyApp extends StatelessWidget {
       title: 'Thiaguismo',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        primarySwatch: Colors.green,
+        primaryColor: Colors.green
       ),
-      home: TelaInicial()
+      home: TriviaApp(),
     );
   }
 }
