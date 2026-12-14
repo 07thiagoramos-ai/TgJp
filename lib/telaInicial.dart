@@ -1,9 +1,12 @@
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter_application_1/foto_perfil.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'placar.dart';
 
-const _categories = {
+var categorias = {
   9: 'Gerais',
   23: 'História',
   22: 'Geografia',
@@ -14,35 +17,46 @@ const _categories = {
 };
 
 Future<String> tradutor(String text) async {
-  final clean = text.trim();
-  if (clean.isEmpty) return text;
-  final res = await http.get(
+  var clean = text.trim();
+  if (clean.isEmpty) {
+    return text;
+  }
+  var res = await http.get(
     Uri.https('api.mymemory.translated.net', '/get', {
       'q': clean,
       'langpair': 'en|pt-BR',
     }),
   );
-  if (res.statusCode != 200) return text;
-  final body = jsonDecode(res.body);
-  if (int.tryParse('${body['responseStatus']}') != 200) return text;
-  final out = body['responseData']?['translatedText'];
-  return out is String && out.isNotEmpty ? out : text;
+  if (res.statusCode != 200) {
+    return text;
+  }
+  var body = jsonDecode(res.body);
+  if (int.tryParse('${body['responseStatus']}') != 200) {
+    return text;
+  }
+  var out = body['responseData']?['translatedText'];
+  if (out is String && out.isNotEmpty) {
+    return out;
+  }
+  return text;
 }
 
-class TriviaApp extends StatefulWidget {
-  const TriviaApp({super.key});
+class TelaInicial extends StatefulWidget {
+  const TelaInicial({super.key});
 
   @override
-  State<TriviaApp> createState() => _TriviaAppState();
+  State<TelaInicial> createState() => _TelaInicialState();
 }
 
-class _TriviaAppState extends State<TriviaApp> {
-  final _random = Random();
-  String? _topic;
-  String? _text;
-  String? _correct;
-  List<String> _options = const [];
-  String? _selected;
+class _TelaInicialState extends State<TelaInicial> {
+  String? assunto;
+  String? dificuldadeApi;
+  String? pergunta;
+  String? respostaCerta;
+  List<String> opcoes = [];
+  String? escolhida;
+  bool enviandoCartao = false;
+  int aba = 0;
 
   @override
   void initState() {
@@ -52,136 +66,290 @@ class _TriviaAppState extends State<TriviaApp> {
 
   Future<void> carregar() async {
     setState(() {
-      _text = null;
-      _selected = null;
+      pergunta = null;
+      escolhida = null;
+      enviandoCartao = false;
     });
 
-    final ids = _categories.keys.toList();
-    final id = ids[_random.nextInt(ids.length)];
-    final res = await http.get(
+    var id = (categorias.keys.toList()..shuffle()).first;
+    var resposta = await http.get(
       Uri.https('opentdb.com', '/api.php', {
         'amount': '1',
         'category': '$id',
+        'difficulty': 'easy',
         'encode': 'url3986',
       }),
     );
-    final item = jsonDecode(res.body)['results'][0];
-    final texts = await Future.wait([
+    var item = jsonDecode(resposta.body)['results'][0];
+    var dificuldadeBruta = Uri.decodeComponent('${item['difficulty']}');
+
+    var textos = await Future.wait([
       tradutor(Uri.decodeComponent(item['question'])),
       tradutor(Uri.decodeComponent(item['correct_answer'])),
-      for (final w in item['incorrect_answers'])
-        tradutor(Uri.decodeComponent(w)),
+      for (var incorreta in item['incorrect_answers'])
+        tradutor(Uri.decodeComponent(incorreta)),
     ]);
 
-    if (!mounted) return;
     setState(() {
-      _topic = _categories[id];
-      _text = texts[0];
-      _correct = texts[1];
-      _options = texts.sublist(1)..shuffle(_random);
+      assunto = categorias[id];
+      dificuldadeApi = dificuldadeBruta;
+      pergunta = textos[0];
+      respostaCerta = textos[1];
+      opcoes = textos.sublist(1)..shuffle();
     });
+  }
+
+  Future<void> criarCartaoVisual() async {
+    if (pergunta == null || respostaCerta == null || enviandoCartao) {
+      return;
+    }
+
+    var imagem = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (imagem == null) {
+      return;
+    }
+
+    setState(() {
+      enviandoCartao = true;
+    });
+
+    var caminho = 'cartoes_quiz/${DateTime.now().millisecondsSinceEpoch}.jpg';
+    var armazenamento = Supabase.instance.client.storage.from('imagem');
+
+    var tipoMime = 'image/jpeg';
+    if (imagem.mimeType != null) {
+      tipoMime = imagem.mimeType!;
+    }
+
+    await armazenamento.uploadBinary(
+      caminho,
+      await imagem.readAsBytes(),
+      fileOptions: FileOptions(contentType: tipoMime),
+    );
+
+    var urlPublica = armazenamento.getPublicUrl(caminho);
+
+    var categoriaTexto = 'Geral';
+    if (assunto != null) {
+      categoriaTexto = assunto!;
+    }
+
+    var dificuldadeTexto = 'easy';
+    if (dificuldadeApi != null) {
+      dificuldadeTexto = dificuldadeApi!;
+    }
+
+    Placar.instancia.adicionarCartao(
+      CartaoVisual(
+        categoria: categoriaTexto,
+        dificuldade: dificuldadeTexto,
+        pergunta: pergunta!,
+        respostaCerta: respostaCerta!,
+        urlImagem: urlPublica,
+        acertosNoMomento: Placar.instancia.acertos,
+        errosNoMomento: Placar.instancia.erros,
+      ),
+    );
+
+    setState(() {
+      enviandoCartao = false;
+      aba = 1;
+    });
+
+    if (!mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Cartão visual criado com imagem')),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    var tituloAppBar = 'Perfil';
+    if (aba == 0) {
+      tituloAppBar = 'Trivia';
+    } else if (aba == 1) {
+      tituloAppBar = 'Cartões';
+    }
+
     return Scaffold(
-      backgroundColor: cs.surfaceContainerLowest,
-      appBar: AppBar(title: const Text('Trivia')),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: _text == null
-              ? const Center(child: CircularProgressIndicator())
-              : Column(
+      appBar: AppBar(title: Text(tituloAppBar)),
+      body: IndexedStack(
+        index: aba,
+        children: [
+          construirTrivia(),
+          construirCartoesVisuais(),
+          TelaPerfil(),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: aba,
+        onDestinationSelected: (indice) {
+          setState(() {
+            aba = indice;
+          });
+        },
+        destinations: [
+          NavigationDestination(icon: Icon(Icons.quiz), label: 'Trivia'),
+          NavigationDestination(icon: Icon(Icons.style), label: 'Cartões'),
+          NavigationDestination(icon: Icon(Icons.person), label: 'Perfil'),
+        ],
+      ),
+    );
+  }
+
+  Widget construirTrivia() {
+    if (pergunta == null) {
+      return Center(child: CircularProgressIndicator());
+    }
+
+    var textoBotaoCartao = 'Criar cartão visual';
+    if (enviandoCartao) {
+      textoBotaoCartao = 'Enviando imagem...';
+    }
+
+    VoidCallback? aoCriarCartao;
+    if (!enviandoCartao) {
+      aoCriarCartao = criarCartaoVisual;
+    }
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('$assunto • Dificuldade: $dificuldadeApi'),
+
+          SizedBox(height: 8),
+
+          Text(pergunta!, style: TextStyle(fontSize: 22)),
+
+          SizedBox(height: 20),
+
+          for (var opcao in opcoes) construirOpcao(opcao),
+
+          SizedBox(height: 16),
+
+          OutlinedButton.icon(
+            onPressed: aoCriarCartao,
+            icon: Icon(Icons.add_photo_alternate),
+            label: Text(textoBotaoCartao),
+          ),
+
+          SizedBox(height: 10),
+          
+          FilledButton(
+            onPressed: carregar,
+            child: Text('Outra pergunta'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget construirCartoesVisuais() {
+    return ListenableBuilder(
+      listenable: Placar.instancia,
+      builder: (context, _) {
+        var lista = Placar.instancia.cartoes;
+        if (lista.isEmpty) {
+          return Center(
+            child: Text('Nenhum cartão visual criado ainda.'),
+          );
+        }
+
+        return ListView(
+          padding: EdgeInsets.all(16),
+          children: [
+            for (var cartao in lista)
+              Card(
+                margin: EdgeInsets.only(bottom: 16),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Chip(label: Text(_topic!)),
+                    Image.network(
+                      cartao.urlImagem,
+                      height: 190,
+                      fit: BoxFit.cover,
                     ),
-                    const SizedBox(height: 8),
-                    Card(
-                      elevation: 0,
-                      color: cs.primaryContainer,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
+                    Padding(
+                      padding: EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${cartao.categoria} • ${cartao.dificuldade}',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          SizedBox(height: 6),
+                          Text(
+                            cartao.pergunta,
+                            style: TextStyle(fontSize: 16),
+                          ),
+                          SizedBox(height: 6),
+                          Text('Resposta certa: ${cartao.respostaCerta}'),
+                          SizedBox(height: 8),
+                          Text(
+                            'Placar no cartão: ${cartao.acertosNoMomento} acertos / ${cartao.errosNoMomento} erros',
+                          ),
+                        ],
                       ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Text(
-                          _text!,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleLarge
-                              ?.copyWith(color: cs.onPrimaryContainer),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    for (var i = 0; i < _options.length; i++) ...[
-                      Builder(
-                        builder: (_) {
-                          final opt = _options[i];
-                          final right = _selected != null && opt == _correct;
-                          final wrong = _selected == opt && opt != _correct;
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: _selected != null
-                                ? null
-                                : () => setState(() => _selected = opt),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: right
-                                    ? Colors.green.shade100
-                                    : wrong
-                                        ? Colors.red.shade100
-                                        : cs.surface,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: right
-                                      ? Colors.green
-                                      : wrong
-                                          ? Colors.red
-                                          : cs.outlineVariant,
-                                  width: 1.5,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 14,
-                                    backgroundColor: cs.secondaryContainer,
-                                    child: Text(String.fromCharCode(65 + i)),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(child: Text(opt)),
-                                  if (right)
-                                    const Icon(
-                                      Icons.check_circle,
-                                      color: Colors.green,
-                                    ),
-                                  if (wrong)
-                                    const Icon(Icons.cancel, color: Colors.red),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                    const Spacer(),
-                    FilledButton.icon(
-                      onPressed: carregar,
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Outra pergunta'),
                     ),
                   ],
                 ),
-        ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget construirOpcao(String opcao) {
+    var certa = false;
+    if (escolhida != null && opcao == respostaCerta) {
+      certa = true;
+    }
+
+    var errada = false;
+    if (escolhida == opcao && opcao != respostaCerta) {
+      errada = true;
+    }
+
+    var corFundo = Colors.grey.shade200;
+    if (certa) {
+      corFundo = Colors.green.shade100;
+    } else if (errada) {
+      corFundo = Colors.red.shade100;
+    }
+
+    Widget? iconeFinal;
+    if (certa) {
+      iconeFinal = Icon(Icons.check_circle, color: Colors.green);
+    } else if (errada) {
+      iconeFinal = Icon(Icons.cancel, color: Colors.red);
+    }
+
+    VoidCallback? aoClicar;
+    if (escolhida == null) {
+      aoClicar = () {
+        setState(() {
+          escolhida = opcao;
+        });
+        Placar.instancia.registrar(opcao == respostaCerta);
+      };
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        tileColor: corFundo,
+        title: Text(opcao),
+        trailing: iconeFinal,
+        onTap: aoClicar,
       ),
     );
   }
